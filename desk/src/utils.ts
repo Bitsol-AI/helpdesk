@@ -1,12 +1,35 @@
+import { router } from "@/router";
+import { useAuthStore } from "@/stores/auth";
 import type { DropdownOption } from "@/types";
-import { useClipboard, useDateFormat, useTimeAgo } from "@vueuse/core";
-import dayjs from "dayjs";
-import { FeatherIcon, call, toast, useFileUpload } from "frappe-ui";
-import { gemoji } from "gemoji";
-import { h, markRaw, ref } from "vue";
+import { useClipboard } from "@vueuse/core";
+import {
+  call,
+  dayjs,
+  dayjsLocal,
+  getConfig,
+  toast,
+  useFileUpload,
+} from "frappe-ui";
+import { h, ref } from "vue";
 import zod from "zod";
-import TicketIcon from "./components/icons/TicketIcon.vue";
+import LucideBrushCleaning from "~icons/lucide/brush-cleaning";
+import { Icon } from "frappe-ui/experimental";
 import { getMeta } from "./stores/meta";
+import { __ } from "./translation";
+
+import { isEmoji } from "@helpdesk/shared/utils";
+
+export {
+  getErrorMessage,
+  handleInviteUserSuccess,
+  isContentEmpty,
+  isEmoji,
+  parseApiOptions,
+  prettyDate,
+  shortDuration,
+  timeAgo,
+} from "@helpdesk/shared/utils";
+
 /**
  * Wrapper to create toasts, supplied with default options.
  * https://frappeui.com/components/toast.html
@@ -19,7 +42,7 @@ import { getMeta } from "./stores/meta";
  */
 export async function copy(s: string) {
   const { copy: c } = useClipboard();
-  c(s).then(() => toast.success("Copied to clipboard"));
+  c(s).then(() => toast.success(__("Copied to clipboard.")));
 }
 
 /**
@@ -36,22 +59,51 @@ export function getAssign(s: string): string | undefined {
 
 export function validateEmail(email) {
   const regExp =
-    /^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/;
+    /^((?:"[\p{L}\p{M}\d .,_%+-]+"|[\p{L}\d._%+-]+)\s)?<([\p{L}\d._%+-]+@[\p{L}\d.-]+\.[\p{L}]{2,})>$|^([\p{L}\d._%+-]+@[\p{L}\d.-]+\.[\p{L}]{2,})$/u;
   return regExp.test(email);
 }
 
+export function extractEmail(input: string) {
+  const match = input.match(/<([^>]+)>$/); // grabs the part inside <>
+  return match ? match[1] : input;
+}
+
 export function validateEmailWithZod(email: string) {
-  const success = zod.string().email().safeParse(email).success;
+  const extractedEmail = extractEmail(email);
+  const success = zod.string().email().safeParse(extractedEmail).success;
   return success;
 }
 
-export function dateFormat(date, format?: string) {
-  const _format = format || "DD-MM-YYYY HH:mm:ss";
-  return useDateFormat(date, _format).value;
+/** Dayjs date format derived from the site's System Settings (boot data). */
+export function getDateFormat(): string {
+  return ((window as any).date_format || "dd-mm-yyyy").toUpperCase();
 }
 
-export function timeAgo(date) {
-  return useTimeAgo(date).value;
+/** Time format from the site's System Settings (boot data). */
+export function getTimeFormat(): string {
+  return (window as any).time_format || "HH:mm:ss";
+}
+
+export function dateFormat(date, format?: string) {
+  const _format = format || `${getDateFormat()} ${getTimeFormat()}`;
+  if (!date) return "";
+  const tzDate = dayjsLocal(date);
+  return tzDate.format(_format);
+}
+
+/**
+ * The moment a server datetime names, for comparisons and durations. These do
+ * not depend on the zone a date shows in, so skip `dayjsLocal`'s conversion:
+ * it, and every later op on a zoned value, builds an `Intl` formatter.
+ */
+export function serverInstant(date: string) {
+  const systemTimezone = getConfig("systemTimezone");
+  if (!systemTimezone) return dayjs(date);
+  return dayjs(dayjs.tz(date, systemTimezone).valueOf());
+}
+
+export function getBrowserTimezone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
 export const dateTooltipFormat = "ddd, MMM D, YYYY h:mm A";
@@ -60,35 +112,54 @@ export function errorMessage(title, message) {
   toast.error(message);
 }
 
-export function formatTime(seconds) {
+export function formatTime(
+  seconds: number,
+  config: {
+    day?: boolean;
+    hour?: boolean;
+    minute?: boolean;
+    second?: boolean;
+    maxUnits?: number;
+  } = {
+    day: true,
+    hour: true,
+    minute: true,
+    second: true,
+  }
+) {
   const days = Math.floor(seconds / (3600 * 24));
   const hours = Math.floor((seconds % (3600 * 24)) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remainingSeconds = Math.floor(seconds % 60);
 
-  let formattedTime = "";
+  const parts: string[] = [];
 
-  if (days > 0) {
-    formattedTime += `${days}d `;
+  if (config.day && days > 0) {
+    parts.push(`${days}d`);
   }
 
-  if (hours > 0 || days > 0) {
-    formattedTime += `${hours}h `;
+  if (config.hour && (hours > 0 || days > 0)) {
+    parts.push(`${hours}h`);
   }
 
-  if (minutes > 0 || hours > 0 || days > 0) {
-    formattedTime += `${minutes}m `;
+  if (config.minute && (minutes > 0 || hours > 0 || days > 0)) {
+    parts.push(`${minutes}m`);
   }
 
-  formattedTime += `${
-    remainingSeconds >= 10
-      ? remainingSeconds
-      : remainingSeconds > 1
-      ? "0" + remainingSeconds
-      : "0"
-  }s`;
+  if (config.second) {
+    parts.push(
+      `${
+        remainingSeconds >= 10
+          ? remainingSeconds
+          : remainingSeconds > 1
+          ? "0" + remainingSeconds
+          : "0"
+      }s`
+    );
+  }
 
-  return formattedTime.trim();
+  const limited = config.maxUnits ? parts.slice(0, config.maxUnits) : parts;
+  return limited.join(" ").trim();
 }
 
 export function getTimeInSeconds(time: string) {
@@ -113,7 +184,7 @@ export const isCustomerPortal = ref(false);
 
 export async function copyToClipboard(
   msg: string = "",
-  toastMessage: string = "Copied to clipboard"
+  toastMessage: string = __("Copied to clipboard.")
 ) {
   if (navigator.clipboard && window.isSecureContext) {
     await navigator.clipboard.writeText(msg);
@@ -130,20 +201,43 @@ export async function copyToClipboard(
   toast.success(toastMessage);
 }
 
+/**
+ * Shareable link to one row of the ticket feed. `?highlight` is what
+ * TicketTimeline scrolls to; the hash only selects the Activity tab.
+ */
+export function copyActivityLink(
+  prefix: "comment" | "communication",
+  name: string
+) {
+  const { href } = router.resolve({
+    name: "TicketAgent",
+    params: { ticketId: router.currentRoute.value.params.ticketId },
+    hash: "#activity",
+    query: { highlight: `${prefix}-${name}` },
+  });
+  copyToClipboard(window.location.origin + href, __("Link copied."));
+}
+
+export const ClearFormattingUtility = {
+  label: "Clear formatting",
+  icon: LucideBrushCleaning,
+  action: (editor) => {
+    editor.chain().focus().unsetAllMarks().clearNodes().cleanStyles().run();
+  },
+  isActive: () => false,
+};
+
 export const textEditorMenuButtons = [
   "Paragraph",
   ["Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"],
   "Separator",
   "Bold",
   "Italic",
+  "FontColor",
   "Separator",
+  ["Align Left", "Align Center", "Align Right"],
   "Bullet List",
   "Numbered List",
-  "Separator",
-  "Align Left",
-  "Align Center",
-  "Align Right",
-  "FontColor",
   "Separator",
   "Image",
   "Video",
@@ -166,32 +260,50 @@ export const textEditorMenuButtons = [
     "ToggleHeaderCell",
     "DeleteTable",
   ],
+  "Separator",
+  ClearFormattingUtility,
 ];
 
-export function isContentEmpty(content: string) {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(content, "text/html");
-  return doc.body.textContent === "";
+export function normalize(value: any) {
+  if (value === null || value === undefined) {
+    return "";
+  }
+  return value;
 }
 
 export function isTouchScreenDevice() {
   return "ontouchstart" in document.documentElement;
 }
 
-export function isEmoji(str) {
-  const emojiList = gemoji.map((emoji) => emoji.emoji);
-  return emojiList.includes(str);
-}
-
+// Lucide names are plain ASCII, so any emoji-presentation or pictographic
+// character (or a variation selector, for keycaps like 1️⃣) means a legacy emoji.
+/**
+ * Resolves a stored icon value into a renderable component.
+ * Supports Lucide icon names from the frappe-ui IconPicker, emojis stored by
+ * older views, and pre-resolved icon components, falling back to the ticket icon.
+ */
 export function getIcon(icon) {
-  if (isEmoji(icon)) {
-    return h("div", icon);
+  if (!icon) {
+    return h(Icon, { name: "ticket" });
   }
-  return icon || markRaw(TicketIcon);
+  if (isEmoji(icon)) {
+    return h(
+      "div",
+      { class: "flex items-center justify-center leading-none" },
+      icon
+    );
+  }
+  if (typeof icon === "string" && icon.startsWith("lucide-")) {
+    return h("span", { class: icon });
+  }
+  if (typeof icon === "string") {
+    return h(Icon, { name: icon });
+  }
+  return icon;
 }
 export function formatTimeShort(date: string) {
-  const now = dayjs();
-  const inputDate = dayjs.tz(date);
+  const now = dayjsLocal();
+  const inputDate = dayjsLocal(date);
   const diffSeconds = now.diff(inputDate, "second");
   const diffMinutes = now.diff(inputDate, "minute");
   const diffHours = now.diff(inputDate, "hour");
@@ -258,11 +370,10 @@ export function htmlToText(html: string): string {
  */
 export function getFormattedDate(date) {
   if (!date) return "";
-
-  const dateObj = dayjs(date);
+  const dateObj = dayjsLocal(date);
   if (!dateObj.isValid()) return "";
 
-  return dateObj.format("DD-MM-YYYY");
+  return dateObj.format(getDateFormat());
 }
 
 export function TemplateOption({ active, option, variant, icon, onClick }) {
@@ -271,22 +382,33 @@ export function TemplateOption({ active, option, variant, icon, onClick }) {
     {
       class: [
         active ? "bg-surface-gray-2" : "text-ink-gray-8",
-        "group flex w-full gap-2 items-center rounded-md px-2 py-2 text-base hover:bg-surface-gray-3",
-        variant == "danger" ? "text-ink-red-3 hover:bg-ink-red-1" : "",
+        "group flex w-full gap-2 items-center rounded-5 px-2 py-2 text-base hover:bg-surface-gray-3",
+        variant == "danger" ? "text-ink-red-6 hover:bg-surface-red-1" : "",
       ],
       onClick: onClick,
     },
-    [
-      icon
-        ? h(FeatherIcon, {
-            name: icon,
-            class: ["h-4 w-4 shrink-0"],
-            "aria-hidden": true,
-          })
-        : null,
-      h("span", { class: "whitespace-nowrap" }, option),
-    ]
+    [renderOptionIcon(icon), h("span", { class: "whitespace-nowrap" }, option)]
   );
+}
+
+/**
+ * Renders an option icon: icon-name strings through the lucide sprite,
+ * components as-is.
+ */
+export function renderOptionIcon(
+  icon: string | object | null,
+  classes: string[] = ["h-4 w-4 shrink-0"]
+) {
+  if (!icon) return null;
+  // `lucide-*` renders as a Tailwind mask class; the sprite only carries
+  // canonical names, so aliases like `trash-2` exist there but not in it.
+  if (typeof icon === "string" && icon.startsWith("lucide-")) {
+    return h("span", { class: [icon, ...classes], "aria-hidden": true });
+  }
+  if (typeof icon === "string") {
+    return h(Icon, { name: icon, class: classes, "aria-hidden": true });
+  }
+  return h(icon, { class: classes, "aria-hidden": true });
 }
 
 export function getGridTemplateColumnsForTable(columns) {
@@ -302,16 +424,23 @@ export function getGridTemplateColumnsForTable(columns) {
   return columnsWidth + " 22px";
 }
 
+/**
+ * `options` carries the editor's `{ signal, onProgress }`, which is what drives
+ * the upload's progress ring and its cancel button.
+ */
 export function uploadFunction(
   file: File,
-  doctype: string = null,
-  docname: string = null
+  doctype: string | null = null,
+  docname: string | null = null,
+  isPrivate: boolean = true,
+  options: { signal?: AbortSignal; onProgress?: (p: unknown) => void } = {}
 ) {
   let fileUpload = useFileUpload();
   return fileUpload.upload(file, {
-    private: true,
+    private: isPrivate,
     doctype: doctype,
     docname: docname,
+    ...options,
   });
 }
 
@@ -502,44 +631,41 @@ export function getFieldDependencyLabel(name: string) {
 }
 
 /**
+ * Delete in its own red group, so the menu draws a divider above it, as
+ * frappe-ui marks a danger action.
  * @param {Object} config - Configuration object
  * @param {Ref<boolean>} config.isConfirmingDelete - Ref to track confirmation state
  * @param {Function} config.onConfirmDelete - Callback when delete is confirmed
- * @returns {Array} Array of option objects for use in dropdowns
+ * @returns {Array} A menu group for use in dropdowns
  */
 export function ConfirmDelete({ isConfirmingDelete, onConfirmDelete }) {
   return [
     {
-      label: "Delete",
-      component: (props) =>
-        TemplateOption({
-          option: "Delete",
-          icon: "trash-2",
-          active: props.active,
-          variant: "grey",
+      group: __("Danger"),
+      hideLabel: true,
+      options: [
+        {
+          label: __("Delete"),
+          icon: "lucide-trash-2",
+          theme: "red",
+          // preventDefault keeps the menu open so the confirm row can replace this one
           onClick: (event) => {
             event.preventDefault();
-            event.stopImmediatePropagation();
             isConfirmingDelete.value = true;
           },
-        }),
-      condition: () => !isConfirmingDelete.value,
-    },
-    {
-      label: "Confirm Delete",
-      component: (props) =>
-        TemplateOption({
-          option: "Confirm Delete",
-          icon: "trash-2",
-          active: props.active,
-          variant: "danger",
+          condition: () => !isConfirmingDelete.value,
+        },
+        {
+          label: __("Confirm Delete"),
+          icon: "lucide-trash-2",
+          theme: "red",
           onClick: () => {
             onConfirmDelete();
-            // Reset state after confirming
             isConfirmingDelete.value = false;
           },
-        }),
-      condition: () => isConfirmingDelete.value,
+          condition: () => isConfirmingDelete.value,
+        },
+      ],
     },
   ];
 }
@@ -555,18 +681,6 @@ export function getRandom(len = 4) {
   return text;
 }
 
-export function parseColor(color: string): string {
-  color = color.toLowerCase();
-  let textColor = `!text-${color}-600`;
-  if (color == "black") {
-    textColor = "!text-ink-gray-9";
-  } else if (["gray", "green"].includes(color)) {
-    textColor = `!text-${color}-700`;
-  }
-
-  return textColor;
-}
-
 export function isElementInViewport(el: HTMLElement) {
   if (!el) return false;
   const rect = el.getBoundingClientRect();
@@ -578,26 +692,101 @@ export function isElementInViewport(el: HTMLElement) {
   );
 }
 
-export function parseApiOptions(
-  options: string[] | DropdownOption[]
-): DropdownOption[] | [] {
-  if (!options.length) return [];
-  return (
-    options
-      .filter((o) => Boolean(o))
-      .map((o) => {
-        if (
-          typeof o === "object" &&
-          o.hasOwnProperty("label") &&
-          o.hasOwnProperty("value")
-        ) {
-          return o;
-        } else {
-          return {
-            label: o?.toString(),
-            value: o as string,
-          };
-        }
-      }) || []
-  );
+export function openContact(name: string) {
+  const url = window.location.origin + "/helpdesk/contacts/" + name;
+  window.open(url, "_blank");
+}
+
+const COLOR_PROPS = new Set([
+  "color",
+  "background",
+  "background-color",
+  "border-color",
+]);
+
+// Strip color-related inline styles + bgcolor/color attrs so iframe CSS controls colors.
+export function stripEmailColors(html: string): string {
+  if (!html) return html;
+  const div = document.createElement("div");
+  div.innerHTML = html;
+
+  div.querySelectorAll("[style]").forEach((el) => {
+    const styles = el.getAttribute("style") || "";
+    const filtered = styles
+      .split(";")
+      .map((s) => s.trim())
+      .filter((s) => {
+        if (!s) return false;
+        const prop = s.split(":")[0].trim().toLowerCase();
+        return !COLOR_PROPS.has(prop);
+      })
+      .join("; ");
+    if (filtered) el.setAttribute("style", filtered);
+    else el.removeAttribute("style");
+  });
+
+  div
+    .querySelectorAll("[bgcolor]")
+    .forEach((el) => el.removeAttribute("bgcolor"));
+  div
+    .querySelectorAll("font[color]")
+    .forEach((el) => el.removeAttribute("color"));
+
+  return div.innerHTML;
+}
+
+// Shared reactive mirror of <html data-theme> for JS-driven theme-aware components
+export const dataTheme = ref<string>(
+  (typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-theme")) ||
+    "light"
+);
+
+if (typeof window !== "undefined") {
+  new MutationObserver(() => {
+    const next = document.documentElement.getAttribute("data-theme") || "light";
+    if (next !== dataTheme.value) dataTheme.value = next;
+  }).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+}
+
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const MONTH = 30 * DAY;
+const YEAR = 365 * DAY;
+
+export function buildPercentageChange(
+  value: number | null,
+  negativeIsBetter: boolean = true
+) {
+  // No change (or no comparison): stay neutral — never green/red, no up/down arrow.
+  if (value === null || value === undefined || value === 0) {
+    return { icon: "", value: "0", color: "text-ink-gray-5" };
+  }
+  const isPositive = value > 0;
+  const isGood = negativeIsBetter ? !isPositive : isPositive;
+  // Cap the magnitude at 100% so large swings (e.g. +3186%) stay readable.
+  const capped = Math.min(Math.abs(value), 100);
+  return {
+    icon: isPositive ? "lucide-arrow-up-right" : "lucide-arrow-down-left",
+    value: isPositive ? `+${capped}` : `-${capped}`,
+    color: isGood ? "text-ink-green-6" : "text-ink-red-6",
+  };
+}
+
+export function hasPermission() {
+  const authStore = useAuthStore();
+  return authStore.isAdmin || authStore.isManager;
+}
+
+/**
+ * Splits a legacy `placement` string ("bottom-start") into frappe-ui v1's
+ * `side` + `align` pair. A bare side means centred alignment.
+ */
+export function splitPlacement(placement?: string) {
+  const [side = "bottom", align = "center"] = (placement || "").split("-");
+  return { side, align } as { side: any; align: any };
 }
