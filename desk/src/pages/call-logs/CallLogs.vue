@@ -37,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import Icon from "@/components/Icon.vue";
+import Icon from "@helpdesk/shared/Icon.vue";
 import LayoutHeader from "@/components/LayoutHeader.vue";
 import ListViewBuilder from "@/components/ListViewBuilder.vue";
 import { Avatar, Badge, Button, usePageMeta } from "frappe-ui";
@@ -59,8 +59,9 @@ const options = computed(() => {
     selectable: true,
     showSelectBanner: true,
     emptyState: {
-      title: "No Call Logs Found",
+      title: "No call logs found",
       icon: PhoneIcon,
+      onCreate: newCallLog,
     },
     columnConfig: {
       caller: {
