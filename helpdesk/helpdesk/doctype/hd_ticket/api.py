@@ -271,7 +271,11 @@ def duplicate_list_retain_timestamp(doctype, activities: list, target: str, cont
         )
         for attachment in attachments:
             controller.attach_file_with_doc(
-                duplicate_doc, doctype, duplicate_doc.name, attachment["file_url"]
+                duplicate_doc,
+                doctype,
+                duplicate_doc.name,
+                attachment["file_url"],
+                attachment["file_name"],
             )
 
         frappe.db.set_value(
@@ -290,11 +294,20 @@ def duplicate_list_retain_timestamp(doctype, activities: list, target: str, cont
 @frappe.whitelist()
 @agent_only
 def split_ticket(subject: str, communication_id: str):
-    communicaton_creation_time = frappe.db.get_value(
-        "Communication", communication_id, "creation"
-    )
+    """Split a ticket at an email into a new ticket and return the new ticket's name.
+    The new ticket copies the original with `subject`, status Open and no SLA, and
+    takes that email and every later email, comment and file. Posts a reply on
+    the original pointing to it, emailed to its customer. Agents with write on
+    the original."""
+    reference_doctype, ticket_id, communicaton_creation_time = frappe.db.get_value(
+        "Communication",
+        communication_id,
+        ["reference_doctype", "reference_name", "creation"],
+    ) or (None, None, None)
+    if reference_doctype != "HD Ticket" or not ticket_id:
+        frappe.throw(_("Email is not part of a ticket"), frappe.DoesNotExistError)
+    frappe.has_permission("HD Ticket", "write", doc=ticket_id, throw=True)
 
-    ticket_id = frappe.db.get_value("Communication", communication_id, "reference_name")
     ticket_doc = frappe.get_doc("HD Ticket", ticket_id)
     new_ticket = duplicate_ticket(ticket_doc, subject)
 
@@ -597,6 +610,7 @@ def show_banner_next_day(ticket):
 
 @frappe.whitelist()
 def show_outside_hours_banner(ticket_name: str):
+    frappe.has_permission("HD Ticket", "read", ticket_name, throw=True)
     show_banner_settings = frappe.db.get_single_value(
         "HD Settings", "enable_outside_hours_banner"
     )
